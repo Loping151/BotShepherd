@@ -255,7 +255,7 @@ curl -X PUT -H "Authorization: Bearer bs_xxx" -H "Content-Type: application/json
   - `client_endpoint`: 客户端端点配置
   - `target_statuses`: 目标端点状态（预留字段）
   - `error`: 错误信息（如果有）
-  - `client_address`: 客户端连接地址（如果已连接）
+  - `client_address`: 客户端连接地址，未连接时没有这个字段
   - `self_id`: Bot账号ID（从WebSocket消息中获取，如果未连接则为null）
 
 ### 新建或更新连接配置

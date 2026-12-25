@@ -134,57 +134,63 @@ class ConfigManager:
     
     async def _load_connections_config(self):
         """加载连接配置"""
-        self._connections_config = {}
+        configs = {}  # 全部读完再替换，加载途中别的线程不会读到残缺的配置
 
         if not self.connections_dir.exists():
+            self._connections_config = configs
             return
 
         for config_file in self.connections_dir.glob("*.json"):
             try:
                 with open(config_file, 'r', encoding='utf-8') as f:
                     config = json.load(f)
-                    connection_id = config_file.stem
-                    self._connections_config[connection_id] = config
+                    configs[config_file.stem] = config
             except Exception as e:
                 self.log(f"加载连接配置失败 {config_file}: {e}", "warning")
                 # 备份损坏的配置文件
                 self._backup_corrupted_config(config_file)
+
+        self._connections_config = configs
     
     async def _load_account_configs(self):
         """加载账号配置"""
-        self._account_configs = {}
+        configs = {}  # 全部读完再替换，加载途中别的线程不会读到残缺的配置
 
         if not self.account_dir.exists():
+            self._account_configs = configs
             return
 
         for config_file in self.account_dir.glob("*.json"):
             try:
                 with open(config_file, 'r', encoding='utf-8') as f:
                     config = json.load(f)
-                    account_id = config_file.stem
-                    self._account_configs[account_id] = config
+                    configs[config_file.stem] = config
             except Exception as e:
                 self.log(f"加载账号配置失败 {config_file}: {e}", "warning")
                 # 备份损坏的配置文件
                 self._backup_corrupted_config(config_file)
 
+        self._account_configs = configs
+
     async def _load_group_configs(self):
         """加载群组配置"""
-        self._group_configs = {}
+        configs = {}  # 全部读完再替换，加载途中别的线程不会读到残缺的配置
 
         if not self.group_dir.exists():
+            self._group_configs = configs
             return
 
         for config_file in self.group_dir.glob("*.json"):
             try:
                 with open(config_file, 'r', encoding='utf-8') as f:
                     config = json.load(f)
-                    group_id = config_file.stem
-                    self._group_configs[group_id] = config
+                    configs[config_file.stem] = config
             except Exception as e:
                 self.log(f"加载群组配置失败 {config_file}: {e}", "warning")
                 # 备份损坏的配置文件
                 self._backup_corrupted_config(config_file)
+
+        self._group_configs = configs
 
     def config_exists(self) -> bool:
         """检查配置文件是否存在"""
@@ -327,9 +333,9 @@ class ConfigManager:
 
         config_file = self.connections_dir / f"{connection_id}.json"
         try:
-            with open(str(config_file).replace(".json", "_tmp.json"), 'w', encoding='utf-8') as f:
+            with open(f"{config_file}.tmp", 'w', encoding='utf-8') as f:
                 json.dump(config, f, indent=2, ensure_ascii=False)
-            os.replace(str(config_file).replace(".json", "_tmp.json"), config_file)
+            os.replace(f"{config_file}.tmp", config_file)
         except Exception as e:
             self.log(f"保存连接配置失败 {connection_id}: {e}", "error")
             raise
@@ -375,9 +381,9 @@ class ConfigManager:
         """立即保存账号配置到磁盘"""
         config_file = self.account_dir / f"{account_id}.json"
         try:
-            with open(str(config_file).replace(".json", "_tmp.json"), 'w', encoding='utf-8') as f:
+            with open(f"{config_file}.tmp", 'w', encoding='utf-8') as f:
                 json.dump(config, f, indent=2, ensure_ascii=False)
-            os.replace(str(config_file).replace(".json", "_tmp.json"), config_file)
+            os.replace(f"{config_file}.tmp", config_file)
         except Exception as e:
             self.log(f"保存账号配置失败 {account_id}: {e}", "error")
     
@@ -490,9 +496,9 @@ class ConfigManager:
         """立即保存群组配置到磁盘"""
         config_file = self.group_dir / f"{group_id}.json"
         try:
-            with open(str(config_file).replace(".json", "_tmp.json"), 'w', encoding='utf-8') as f:
+            with open(f"{config_file}.tmp", 'w', encoding='utf-8') as f:
                 json.dump(config, f, indent=2, ensure_ascii=False)
-            os.replace(str(config_file).replace(".json", "_tmp.json"), config_file)
+            os.replace(f"{config_file}.tmp", config_file)
         except Exception as e:
             self.log(f"保存群组配置失败 {group_id}: {e}", "error")
             raise

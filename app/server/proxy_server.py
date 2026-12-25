@@ -175,11 +175,6 @@ class ProxyServer:
                 }
                 self.logger.ws.info(f"[{connection_id}] 收到新的WebSocket连接: {ws_info}")
 
-                # 更新状态为已连接
-                if connection_id in self.connection_statuses:
-                    self.connection_statuses[connection_id]['client_status'] = 'connected'
-                    self.connection_statuses[connection_id]['client_address'] = str(ws_info.get('remote_address', 'unknown'))
-
                 # 获取或创建该 connection_id 的锁（防止竞态条件）
                 if connection_id not in self.connection_locks:
                     self.connection_locks[connection_id] = asyncio.Lock()
@@ -241,6 +236,14 @@ class ProxyServer:
                         api_response_callback=self._handle_api_response
                     )
                     self.active_connections[connection_id] = proxy_connection
+
+                    # 登记成功才算已连接，被拒绝的新连接不改状态；self_id 等首条消息再填
+                    if connection_id in self.connection_statuses:
+                        self.connection_statuses[connection_id].update({
+                            'client_status': 'connected',
+                            'client_address': str(ws_info['remote_address'] or 'unknown'),
+                            'self_id': None
+                        })
 
                 # 锁已释放：在锁外运行代理（长生命周期），让后续新连接仍能抢锁接管
                 return await self._run_proxy_connection(proxy_connection, ws, connection_id)
@@ -377,10 +380,6 @@ class ProxyServer:
             # 启动代理
             await proxy_connection.start_proxy()
 
-            # 代理结束后，保存账号ID到状态中
-            if proxy_connection.self_id and connection_id in self.connection_statuses:
-                self.connection_statuses[connection_id]['self_id'] = proxy_connection.self_id
-
         except Exception as e:
             self.logger.ws.error(f"[{connection_id}] 处理客户端连接失败: {e}")
         finally:
@@ -388,12 +387,18 @@ class ProxyServer:
             # 避免新连接接管(takeover)后，旧连接的 finally 误删掉新连接的注册
             if self.active_connections.get(connection_id) is proxy_connection:
                 del self.active_connections[connection_id]
+
+                # 客户端已断开，状态退回监听中。连接正在重启或停用时状态已换成别的，不覆盖
+                status = self.connection_statuses.get(connection_id)
+                if status and status['client_status'] == 'connected':
+                    status.update({'client_status': 'listening', 'self_id': None})
+                    status.pop('client_address', None)
             self.logger.ws.info(f"[{connection_id}] 客户端连接已关闭: {client_ip}")
 
 
     def get_connection_statuses(self):
-        """获取所有连接的状态"""
-        return self.connection_statuses.copy()
+        """获取所有连接的状态（逐条拷贝，Web 线程序列化时不受事件循环改动影响）"""
+        return {connection_id: dict(status) for connection_id, status in list(self.connection_statuses.items())}
 
     async def restart_connection(self, connection_id: str):
         """重启指定的连接配置
