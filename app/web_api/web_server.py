@@ -20,6 +20,7 @@ import threading
 
 from app.utils.reboot import reboot
 from app.utils.backup_manager import get_or_create_backup_password
+from app.web_api.api_keys import ApiKeyStore
 
 
 PBKDF2_ITERATIONS = 200000
@@ -113,6 +114,8 @@ class WebServer:
         # Waitress 使用多线程，登录失败记录需要加锁保护。
         self._login_attempts = {}
         self._login_attempts_lock = threading.Lock()
+
+        self.api_keys = ApiKeyStore(config_manager.config_dir / "api_keys.json", logger)
         
         # 启用CORS
         CORS(self.app)
@@ -254,6 +257,13 @@ class WebServer:
             if not self._check_auth():
                 return redirect(url_for('login'))
             return render_template('backups.html')
+
+        @self.app.route('/api-keys')
+        def api_keys():
+            """API Key 管理页面"""
+            if not self._check_auth():
+                return redirect(url_for('login'))
+            return render_template('api_keys.html')
 
         # API路由
         @self.app.route('/api/version')
@@ -1007,7 +1017,7 @@ class WebServer:
                 group_id = request.args.get('group_id') or None
 
                 # 处理特殊值：__private__ 表示只查询私聊消息（group_id为None）
-                private_only = False
+                private_only = request.args.get('private_only', '').lower() in ('1', 'true')
                 if group_id == '__private__':
                     private_only = True
                     group_id = None
@@ -1297,12 +1307,19 @@ class WebServer:
             try:
                 config = request.get_json()
 
+                if isinstance(config.get('expire_time'), str):
+                    try:
+                        datetime.fromisoformat(config['expire_time'])
+                    except ValueError:
+                        return jsonify({'error': 'expire_time 必须是 -1 或 ISO 格式的时间字符串'}), 400
+
                 original_config = asyncio.run(self.config_manager.get_group_config(group_id))
                 
-                # 只允许更新现有的字段
-                for k, v in config.items():
-                    if k in original_config:
-                        original_config[k] = v
+                # 只允许更新现有的字段；改在副本上，验证不通过时不影响内存里的配置
+                original_config = {
+                    **original_config,
+                    **{k: v for k, v in config.items() if k in original_config}
+                }
 
                 # 运行异步操作
                 asyncio.run(
@@ -1427,6 +1444,10 @@ class WebServer:
                 if item_type not in ['users', 'groups']:
                     return jsonify({'error': '无效的类型'}), 400
 
+                item_id = str(item_id)
+                if not item_id.isdigit():
+                    return jsonify({'error': 'id 必须是数字'}), 400
+
                 # 运行异步操作
                 asyncio.run(
                     self.config_manager.add_to_blacklist(item_type, item_id)
@@ -1450,10 +1471,11 @@ class WebServer:
                 if item_type not in ['users', 'groups']:
                     return jsonify({'error': '无效的类型'}), 400
 
-                # 运行异步操作
-                asyncio.run(
-                    self.config_manager.remove_from_blacklist(item_type, item_id)
-                )
+                # 运行异步操作；旧数据里可能混有数字类型，按原值和字符串各移除一次
+                for value in (item_id, str(item_id)):
+                    asyncio.run(
+                        self.config_manager.remove_from_blacklist(item_type, value)
+                    )
                 return jsonify({'success': True})
             except Exception as e:
                 self.logger.web.error(f"移除黑名单失败: {e}")
@@ -1557,9 +1579,101 @@ class WebServer:
                 self.logger.web.error(f"删除备份失败: {e}")
                 return jsonify({'error': f'删除备份失败: {str(e)}'}), 500
 
+        @self.app.route('/api/api-keys')
+        def api_list_api_keys():
+            """列出所有 API Key（不含明文）"""
+            if not self._check_auth():
+                return jsonify({'error': '未授权'}), 401
+
+            return jsonify({'keys': self.api_keys.list_keys()})
+
+        @self.app.route('/api/api-keys', methods=['POST'])
+        def api_create_api_key():
+            """创建 API Key，明文只在本次响应中返回"""
+            if not self._check_auth():
+                return jsonify({'error': '未授权'}), 401
+
+            try:
+                data = request.get_json(silent=True)
+                if not isinstance(data, dict):
+                    return jsonify({'error': '请求体必须是 JSON 对象'}), 400
+
+                api_key, info = self.api_keys.create(data.get('name'), data.get('expires_at'))
+                self.logger.op.info(f"API Key 创建 - {info['name']} ({info['prefix']}…)")
+                return jsonify({'success': True, 'api_key': api_key, 'key': info})
+            except ValueError as e:
+                return jsonify({'error': str(e)}), 400
+            except Exception as e:
+                self.logger.web.error(f"创建 API Key 失败: {e}")
+                return jsonify({'error': f'创建 API Key 失败: {str(e)}'}), 500
+
+        @self.app.route('/api/api-keys/<key_id>', methods=['PUT'])
+        def api_update_api_key(key_id):
+            """修改 API Key 的名称、启用状态或过期时间"""
+            if not self._check_auth():
+                return jsonify({'error': '未授权'}), 401
+
+            try:
+                data = request.get_json(silent=True)
+                if not isinstance(data, dict):
+                    return jsonify({'error': '请求体必须是 JSON 对象'}), 400
+
+                info = self.api_keys.update(key_id, data)
+                if info is None:
+                    return jsonify({'error': 'API Key 不存在'}), 404
+                self.logger.op.info(
+                    f"API Key 修改 - {info['name']} ({info['prefix']}…), "
+                    f"启用: {info['enabled']}, 过期时间: {info['expires_at']}"
+                )
+                return jsonify({'success': True, 'key': info})
+            except ValueError as e:
+                return jsonify({'error': str(e)}), 400
+            except Exception as e:
+                self.logger.web.error(f"修改 API Key 失败: {e}")
+                return jsonify({'error': f'修改 API Key 失败: {str(e)}'}), 500
+
+        @self.app.route('/api/api-keys/<key_id>', methods=['DELETE'])
+        def api_delete_api_key(key_id):
+            """删除 API Key，立即失效"""
+            if not self._check_auth():
+                return jsonify({'error': '未授权'}), 401
+
+            try:
+                info = self.api_keys.delete(key_id)
+                if info is None:
+                    return jsonify({'error': 'API Key 不存在'}), 404
+                self.logger.op.info(f"API Key 删除 - {info['name']} ({info['prefix']}…)")
+                return jsonify({'success': True})
+            except Exception as e:
+                self.logger.web.error(f"删除 API Key 失败: {e}")
+                return jsonify({'error': f'删除 API Key 失败: {str(e)}'}), 500
+
     def _check_auth(self) -> bool:
-        """检查认证状态"""
-        return session.get('authenticated', False)
+        """检查认证状态：已登录的会话，或有效的 API Key，两者权限相同"""
+        if session.get('authenticated', False):
+            return True
+
+        api_key = self._get_request_api_key()
+        if not api_key:
+            return False
+
+        client_ip = self._get_client_ip()
+        target = f"{request.method} {request.path[:200]!r}"
+        info = self.api_keys.verify(api_key, client_ip)
+        if info is None:
+            self.logger.web.warning(f"API Key 无效、已停用或已过期: {target}, IP: {client_ip}")
+            return False
+        if request.method != 'GET':
+            self.logger.web.info(f"API Key {info['name']} ({info['prefix']}…): {target}, IP: {client_ip}")
+        return True
+
+    @staticmethod
+    def _get_request_api_key() -> str:
+        """从 Authorization: Bearer 或 X-API-Key 请求头读取 API Key。"""
+        scheme, _, token = request.headers.get('Authorization', '').partition(' ')
+        if scheme.lower() == 'bearer' and token.strip():
+            return token.strip()
+        return request.headers.get('X-API-Key', '').strip()
 
     @staticmethod
     def _get_client_ip() -> str:

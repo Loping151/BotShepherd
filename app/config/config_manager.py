@@ -574,6 +574,8 @@ class ConfigManager:
 
         try:
             expire_date = datetime.fromisoformat(expire_time)
+            if expire_date.tzinfo is None:
+                expire_date = expire_date.astimezone()  # 不带时区按本机时间算
             return datetime.now(timezone.utc) > expire_date
         except (ValueError, TypeError):
             return False

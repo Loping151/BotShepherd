@@ -2,27 +2,113 @@
 
 ## 概述
 
-BotShepherd Web API 提供了完整的系统管理功能，包括连接管理、账号管理、群组管理、统计分析、消息查询等功能。所有API都需要通过Web界面登录认证后才能访问。
+BotShepherd Web API 提供了完整的系统管理功能，包括连接管理、账号管理、群组管理、统计分析、消息查询等功能。Web界面能做的操作都有对应的API。
 
 **基础URL**: `http://localhost:5100`，如果修改端口，请自行修改。
 
-**认证方式**: Session认证（需要先通过Web界面登录）
+**认证方式**: API Key，或Web界面登录后的Session。两者权限相同。
+
+```bash
+# 查看状态
+curl -H "Authorization: Bearer bs_xxx" http://localhost:5100/api/status
+
+# 设置群到期时间
+curl -X PUT -H "Authorization: Bearer bs_xxx" -H "Content-Type: application/json" \
+     -d '{"expire_time": "2027-01-31T23:59:59+08:00"}' \
+     http://localhost:5100/api/groups/123456789
+```
+
+带请求体的接口都要加 `Content-Type: application/json`。
 
 ---
 
-## 认证相关
+## API Key
+
+在Web界面的「API Key」页面新建，程序调用时放进请求头，二选一：
+
+- `Authorization: Bearer <API Key>`
+- `X-API-Key: <API Key>`
+
+说明：
+
+- 权限等同管理员登录，可调用全部 `/api/*` 接口，包括修改登录密码、重启系统、管理 API Key 本身
+- 完整的 Key 只在创建时显示一次，服务端只保存摘要（`config/api_keys.json`），遗失后只能新建
+- 停用、删除、到期立即生效；修改Web登录密码不影响已有的 Key
+- Key 发起的写操作会记在 Web 日志里；Key 的创建、修改、删除记在操作日志里
+- 请求头是明文，跨公网调用请套一层 HTTPS。经反向代理访问时，日志和 `last_used_ip` 里是代理的地址
+- 配置备份里含有 Key 的摘要，恢复旧备份后，之后删除或停用的 Key 会重新生效，需要再删一次
+
+### 获取 Key 列表
+- **URL**: `/api/api-keys`
+- **方法**: GET
+- **响应**:
+  ```json
+  {
+    "keys": [
+      {
+        "id": "5827f208dffbec8a",
+        "name": "续费系统",
+        "prefix": "bs_dk99bg",
+        "enabled": true,
+        "created_at": 1798210854,
+        "expires_at": null,
+        "last_used_at": 1798210872,
+        "last_used_ip": "127.0.0.1"
+      }
+    ]
+  }
+  ```
+- **字段说明**:
+  - `prefix`: Key 的开头几位，用于辨认
+  - `expires_at`: 过期时间，`null` 表示永不过期
+  - `last_used_at`、`last_used_ip`: 最后一次使用，从未使用为 `null`
+
+### 创建 Key
+- **URL**: `/api/api-keys`
+- **方法**: POST
+- **请求体**:
+  ```json
+  {
+    "name": "续费系统",
+    "expires_at": 1830268800
+  }
+  ```
+  - `name`: 必填，1~50 个字符
+  - `expires_at`: 可选，将来的秒级 Unix 时间戳；不传或 `null` 表示永不过期
+- **响应**: `api_key` 是完整的 Key，只在这里出现一次；`key` 与列表中的结构相同
+  ```json
+  {
+    "success": true,
+    "api_key": "bs_xxx",
+    "key": {"id": "5827f208dffbec8a", "name": "续费系统"}
+  }
+  ```
+
+### 修改 Key
+- **URL**: `/api/api-keys/{id}`
+- **方法**: PUT
+- **请求体**: `name`、`enabled`、`expires_at`，只传要改的字段
+  ```json
+  {
+    "enabled": false
+  }
+  ```
+- **响应**: `{"success": true, "key": {...}}`，Key 不存在时返回 404
+
+### 删除 Key
+- **URL**: `/api/api-keys/{id}`
+- **方法**: DELETE
+- **响应**: `{"success": true}`，Key 不存在时返回 404
+
+---
+
+## Session 登录
 
 ### 登录
 - **URL**: `/login`
 - **方法**: POST
-- **描述**: 用户登录认证
-- **请求体**:
-  ```json
-  {
-    "username": "admin",
-    "password": "admin"
-  }
-  ```
+- **描述**: 用户登录认证，成功后用返回的 Cookie 访问
+- **请求体**: 表单（`application/x-www-form-urlencoded`），字段 `username`、`password`
 - **响应**: 重定向到主页或返回错误信息
 
 ### 登出
@@ -172,10 +258,10 @@ BotShepherd Web API 提供了完整的系统管理功能，包括连接管理、
   - `client_address`: 客户端连接地址（如果已连接）
   - `self_id`: Bot账号ID（从WebSocket消息中获取，如果未连接则为null）
 
-### 更新连接配置
+### 新建或更新连接配置
 - **URL**: `/api/connections/{connection_id}`
 - **方法**: PUT
-- **描述**: 更新指定连接的配置
+- **描述**: 整份写入指定连接的配置，ID 不存在则新建。启用状态或端点有变化时自动重启该连接
 - **请求体**:
   ```json
   {
@@ -194,10 +280,11 @@ BotShepherd Web API 提供了完整的系统管理功能，包括连接管理、
   ```
 - **字段说明**:
   - `name`: 连接名称
-  - `description`: 连接描述信息（可选）
+  - `description`: 连接描述信息
   - `enabled`: 是否启用连接
   - `client_endpoint`: 客户端监听端点（WebSocket地址）
   - `target_endpoints`: 目标端点列表（WebSocket地址数组）
+- **备注**: 五个字段都必填，缺少时返回 400
 
 ### 复制连接配置
 - **URL**: `/api/connections/{connection_id}/copy`
@@ -223,7 +310,7 @@ BotShepherd Web API 提供了完整的系统管理功能，包括连接管理、
 ### 删除连接配置
 - **URL**: `/api/connections/{connection_id}`
 - **方法**: DELETE
-- **描述**: 删除指定连接配置
+- **描述**: 删除指定连接配置。只删配置，正在运行的监听要到重启系统才会停；想立即断开，先把 `enabled` 更新为 `false` 再删除
 - **响应**:
   ```json
   {
@@ -310,9 +397,12 @@ BotShepherd Web API 提供了完整的系统管理功能，包括连接管理、
   ```json
   [
     {
-      "self_id": "123456",
-      "nickname": "机器人1",
-      "last_activity": 1672531200
+      "account_id": "123456",
+      "name": "机器人1",
+      "enabled": true,
+      "last_receive_time": "2025-01-10T12:00:00",
+      "last_send_time": "2025-01-10T12:05:00",
+      "send_count": {"date": "2025-01-10", "group": {"total": 0}, "private": 0}
     }
   ]
   ```
@@ -348,10 +438,17 @@ BotShepherd Web API 提供了完整的系统管理功能，包括连接管理、
   ```json
   {
     "789012": {
-      "name": "测试群",
+      "group_id": "789012",
+      "description": "测试群",
       "enabled": true,
-      "auto_reply": false,
-      "welcome_message": "欢迎新成员"
+      "expire_time": -1,
+      "aliases": {},
+      "last_message_time": "2025-01-10T12:00:00",
+      "last_message_bot_id": "123456",
+      "filters": {
+        "superuser_filters": [],
+        "admin_filters": []
+      }
     }
   }
   ```
@@ -363,18 +460,24 @@ BotShepherd Web API 提供了完整的系统管理功能，包括连接管理、
 - **请求体**:
   ```json
   {
-    "name": "新群名",
+    "description": "测试群",
     "enabled": true,
-    "auto_reply": true
+    "expire_time": "2027-01-31T23:59:59+08:00"
   }
   ```
+- **字段说明**: 只传要改的字段，未知字段会被忽略
+  - `description`: 群组描述
+  - `enabled`: 是否启用
+  - `expire_time`: 到期时间，ISO 格式字符串，不带时区时按服务器本地时间；`-1` 表示永不过期
+  - `aliases`: 指令别名，格式为 `{目标指令: [别名列表]}`
+  - `filters`: 过滤词，含 `superuser_filters` 和 `admin_filters`，整体替换
 - **响应**:
   ```json
   {
     "success": true
   }
   ```
-- **备注**: 更新后会立即将脏数据写入磁盘
+- **备注**: 更新后会立即将脏数据写入磁盘；群组不存在时按默认配置新建
 
 ### 删除群组配置
 - **URL**: `/api/groups/{group_id}`
@@ -396,8 +499,8 @@ BotShepherd Web API 提供了完整的系统管理功能，包括连接管理、
   [
     {
       "group_id": "789012",
-      "name": "测试群",
-      "last_activity": 1672531200
+      "last_message_time": "2025-01-10T12:00:00",
+      "last_message_bot_id": "123456"
     }
   ]
   ```
@@ -409,20 +512,21 @@ BotShepherd Web API 提供了完整的系统管理功能，包括连接管理、
 ### 获取全局配置
 - **URL**: `/api/global-config`
 - **方法**: GET
-- **描述**: 获取系统全局配置
+- **描述**: 获取系统全局配置，下面只列出一部分字段
 - **响应**:
   ```json
   {
     "web_auth": {
       "username": "admin",
-      "password": "admin"
+      "password_hash": "pbkdf2_sha256$..."
     },
     "database": {
+      "data_path": "./data",
       "auto_expire_days": 30
     },
     "blacklist": {
-      "users": ["blacklisted_user"],
-      "groups": ["blacklisted_group"]
+      "users": ["123456"],
+      "groups": ["789012"]
     }
   }
   ```
@@ -430,15 +534,17 @@ BotShepherd Web API 提供了完整的系统管理功能，包括连接管理、
 ### 更新全局配置
 - **URL**: `/api/global-config`
 - **方法**: PUT
-- **描述**: 更新系统全局配置
+- **描述**: 更新系统全局配置。只传要改的顶层字段；除 `web_auth` 外，传了的字段整体替换，`database` 这类对象要带上全部子字段
 - **请求体**:
   ```json
   {
     "database": {
+      "data_path": "./data",
       "auto_expire_days": 60
     }
   }
   ```
+- **修改登录密码**: 传 `{"web_auth": {"password": "新密码"}}`，只保存哈希，未传的子字段保持不变
 - **响应**:
   ```json
   {
@@ -472,8 +578,8 @@ BotShepherd Web API 提供了完整的系统管理功能，包括连接管理、
 - **响应**:
   ```json
   {
-    "users": ["user1", "user2"],
-    "groups": ["group1", "group2"]
+    "users": ["123456"],
+    "groups": ["789012"]
   }
   ```
 
@@ -485,7 +591,7 @@ BotShepherd Web API 提供了完整的系统管理功能，包括连接管理、
   ```json
   {
     "type": "users",
-    "id": "user_id_to_block"
+    "id": "123456"
   }
   ```
 - **响应**:
@@ -495,6 +601,9 @@ BotShepherd Web API 提供了完整的系统管理功能，包括连接管理、
   }
   ```
 
+  - `type`: `users` 或 `groups`
+  - `id`: 数字字符串
+
 ### 移除黑名单
 - **URL**: `/api/blacklist`
 - **方法**: DELETE
@@ -503,7 +612,7 @@ BotShepherd Web API 提供了完整的系统管理功能，包括连接管理、
   ```json
   {
     "type": "users",
-    "id": "user_id_to_unblock"
+    "id": "123456"
   }
   ```
 - **响应**:
@@ -671,7 +780,50 @@ BotShepherd Web API 提供了完整的系统管理功能，包括连接管理、
 
 ---
 
+## 备份管理API
+
+### 获取备份列表
+- **URL**: `/api/backups`
+- **方法**: GET
+- **响应**:
+  ```json
+  {
+    "backups": [
+      {
+        "filename": "config_backup_20260101_030000.zip",
+        "filepath": "/path/to/config/backup/config_backup_20260101_030000.zip",
+        "size": 102400,
+        "created_time": "2026-01-01 03:00:00"
+      }
+    ]
+  }
+  ```
+
+### 创建备份
+- **URL**: `/api/backups`
+- **方法**: POST
+- **描述**: 立即备份 config 目录下的 JSON 配置，用备份密码加密（全局配置 `backup_password`）
+- **响应**: `{"success": true, "filename": "...", "size": 102400}`
+
+### 下载备份
+- **URL**: `/api/backups/{filename}`
+- **方法**: GET
+- **响应**: zip 文件
+
+### 删除备份
+- **URL**: `/api/backups/{filename}`
+- **方法**: DELETE
+- **响应**: `{"success": true}`
+
+---
+
 ## 系统控制API
+
+### 更新系统
+- **URL**: `/api/update`
+- **方法**: POST
+- **描述**: 执行 `git pull`，成功后需要重启系统才生效
+- **响应**: `{"success": true, "message": "...", "output": "..."}`；失败时返回 500 和 `{"success": false, "message": "..."}`，git 报错时另有 `error`
 
 ### 重启系统
 - **URL**: `/api/system/restart`
@@ -700,7 +852,7 @@ BotShepherd Web API 提供了完整的系统管理功能，包括连接管理、
 常见的HTTP状态码：
 - `200`: 成功
 - `400`: 请求参数错误
-- `401`: 未授权（需要登录）
+- `401`: 未授权（API Key 无效、已停用或已过期，或者没有登录）
 - `404`: 资源不存在
 - `500`: 服务器内部错误
 
@@ -708,7 +860,7 @@ BotShepherd Web API 提供了完整的系统管理功能，包括连接管理、
 
 ## 注意事项
 
-1. **认证要求**: 所有API都需要先通过Web界面登录认证
+1. **认证要求**: 所有API都需要 API Key 或登录后的 Session
 2. **异步操作**: 大部分配置更新操作都是异步执行的
 3. **配置重载**: 某些配置更改可能需要重启系统才能完全生效
 4. **文件安全**: 日志文件访问有路径遍历保护
@@ -790,7 +942,7 @@ GET /api/query_messages?private_only=true
 连接配置新增`description`字段用于记录连接的用途和说明：
 
 - 在创建/编辑连接时可以添加描述信息
-- 描述字段为可选字段，支持任意文本
+- 调用 API 时必填，可以是空字符串
 - 在连接列表和详情页面都会显示描述信息
 - 描述信息会持久化保存到配置文件中
 

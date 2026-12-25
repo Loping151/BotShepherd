@@ -1,0 +1,309 @@
+{% extends "base.html" %}
+
+{% block title %}API Key - BotShepherd{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4">
+    <h1><i class="bi bi-key"></i> API Key</h1>
+    <button class="btn btn-primary" onclick="showCreateModal()">
+        <i class="bi bi-plus-circle"></i>
+        新建 API Key
+    </button>
+</div>
+
+<div class="alert alert-warning">
+    <i class="bi bi-exclamation-triangle"></i>
+    API Key 的权限与管理员登录相同，可以读写全部配置、查询消息、重启系统，请只交给信任的程序。泄露时在下方停用或删除，立即生效。
+</div>
+
+<div class="card">
+    <div class="card-header">
+        <h5 class="mb-0">
+            <i class="bi bi-list-ul"></i>
+            Key 列表
+        </h5>
+    </div>
+    <div class="card-body">
+        <div id="apiKeysContainer">
+            <p class="text-muted text-center py-4 mb-0">正在加载...</p>
+        </div>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-header">
+        <h5 class="mb-0">
+            <i class="bi bi-terminal"></i>
+            调用方式
+        </h5>
+    </div>
+    <div class="card-body">
+        <p>请求头带上 <code>Authorization: Bearer &lt;API Key&gt;</code> 或 <code>X-API-Key: &lt;API Key&gt;</code>，即可调用全部 <code>/api/*</code> 接口，不需要登录。</p>
+        <pre class="bg-light rounded p-3 mb-3"><code id="usageExample"></code></pre>
+        <a href="https://github.com/Loping151/BotShepherd/blob/main/README_API.md" target="_blank">接口列表与参数说明</a>
+    </div>
+</div>
+
+<!-- 新建/编辑 -->
+<div class="modal fade" id="apiKeyModal" tabindex="-1">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="apiKeyModalTitle"></h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <div class="mb-3">
+                    <label for="apiKeyName" class="form-label">名称</label>
+                    <input type="text" class="form-control" id="apiKeyName" maxlength="50" placeholder="例如：续费系统">
+                    <div class="form-text">写用途，方便以后分辨</div>
+                </div>
+                <div class="mb-3">
+                    <label for="apiKeyExpire" class="form-label">过期时间</label>
+                    <input type="datetime-local" class="form-control" id="apiKeyExpire">
+                    <div class="form-text">留空则永不过期</div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
+                <button type="button" class="btn btn-primary" id="saveApiKeyBtn" onclick="saveApiKey()">保存</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- 新 Key 只显示一次，点背景不关闭 -->
+<div class="modal fade" id="newKeyModal" tabindex="-1" data-bs-backdrop="static" data-bs-keyboard="false">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title">API Key 已创建</h5>
+            </div>
+            <div class="modal-body">
+                <p>请立即复制保存，关闭后无法再次查看。</p>
+                <div class="input-group">
+                    <input type="text" class="form-control font-monospace" id="newKeyValue" readonly>
+                    <button class="btn btn-outline-primary" type="button" onclick="copyNewKey()">
+                        <i class="bi bi-clipboard"></i> 复制
+                    </button>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-primary" data-bs-dismiss="modal">我已保存</button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+let apiKeys = [];
+let editingKeyId = null;
+
+document.addEventListener('DOMContentLoaded', function() {
+    document.getElementById('usageExample').textContent =
+        `curl -H "Authorization: Bearer <API Key>" ${window.location.origin}/api/status`;
+    document.getElementById('newKeyModal').addEventListener('hidden.bs.modal', function() {
+        document.getElementById('newKeyValue').value = '';
+    });
+    loadApiKeys();
+});
+
+function escapeHtml(text) {
+    const div = document.createElement('div');
+    div.textContent = text;
+    return div.innerHTML;
+}
+
+function formatTime(seconds) {
+    return new Date(seconds * 1000).toLocaleString('zh-CN');
+}
+
+async function loadApiKeys() {
+    try {
+        const response = await apiRequest('/api/api-keys');
+        apiKeys = response.keys;
+        updateApiKeysTable();
+    } catch (error) {
+        document.getElementById('apiKeysContainer').innerHTML =
+            `<div class="alert alert-danger mb-0">加载 API Key 失败: ${escapeHtml(error.message)}</div>`;
+    }
+}
+
+function updateApiKeysTable() {
+    const container = document.getElementById('apiKeysContainer');
+    if (apiKeys.length === 0) {
+        container.innerHTML = '<p class="text-muted text-center py-4 mb-0">暂无 API Key</p>';
+        return;
+    }
+
+    const rows = apiKeys.map(key => {
+        const expired = key.expires_at !== null && key.expires_at * 1000 <= Date.now();
+        const status = !key.enabled ? '<span class="badge bg-secondary">已停用</span>'
+            : expired ? '<span class="badge bg-danger">已过期</span>'
+            : '<span class="badge bg-success">启用中</span>';
+        const lastUsed = key.last_used_at === null ? '从未使用'
+            : `${formatTime(key.last_used_at)}<br><small class="text-muted">${escapeHtml(key.last_used_ip)}</small>`;
+        return `
+            <tr>
+                <td>${escapeHtml(key.name)}</td>
+                <td><code>${escapeHtml(key.prefix)}…</code></td>
+                <td>${status}</td>
+                <td>${formatTime(key.created_at)}</td>
+                <td>${key.expires_at === null ? '永不过期' : formatTime(key.expires_at)}</td>
+                <td>${lastUsed}</td>
+                <td class="text-nowrap">
+                    <button class="btn btn-sm btn-outline-primary" onclick="showEditModal('${key.id}')">编辑</button>
+                    <button class="btn btn-sm btn-outline-secondary" onclick="toggleApiKey('${key.id}')">${key.enabled ? '停用' : '启用'}</button>
+                    <button class="btn btn-sm btn-outline-danger" onclick="deleteApiKey('${key.id}')">删除</button>
+                </td>
+            </tr>
+        `;
+    }).join('');
+
+    container.innerHTML = `
+        <div class="table-responsive">
+            <table class="table table-hover align-middle mb-0">
+                <thead>
+                    <tr>
+                        <th>名称</th>
+                        <th>Key</th>
+                        <th>状态</th>
+                        <th>创建时间</th>
+                        <th>过期时间</th>
+                        <th>最后使用</th>
+                        <th>操作</th>
+                    </tr>
+                </thead>
+                <tbody>${rows}</tbody>
+            </table>
+        </div>
+    `;
+}
+
+function openApiKeyModal(title, name, expiresAt) {
+    document.getElementById('apiKeyModalTitle').textContent = title;
+    document.getElementById('apiKeyName').value = name;
+    let localTime = '';
+    if (expiresAt !== null) {
+        const date = new Date(expiresAt * 1000);
+        // datetime-local 要本地时间，toISOString 给的是 UTC
+        localTime = new Date(date - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    }
+    document.getElementById('apiKeyExpire').value = localTime;
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('apiKeyModal')).show();
+}
+
+function showCreateModal() {
+    editingKeyId = null;
+    openApiKeyModal('新建 API Key', '', null);
+}
+
+function showEditModal(keyId) {
+    const key = apiKeys.find(k => k.id === keyId);
+    editingKeyId = keyId;
+    openApiKeyModal('编辑 API Key', key.name, key.expires_at);
+}
+
+async function saveApiKey() {
+    const name = document.getElementById('apiKeyName').value.trim();
+    const expireInput = document.getElementById('apiKeyExpire');
+    const expire = expireInput.value;
+    const expiresAt = expire ? Math.floor(new Date(expire).getTime() / 1000) : null;
+
+    if (!name) {
+        showToast('请填写名称', 'warning');
+        return;
+    }
+
+    // 只填了日期没填时间时 value 是空串，不能当成永不过期
+    if (expireInput.validity.badInput) {
+        showToast('过期时间没有填完整', 'warning');
+        return;
+    }
+
+    const body = { name };
+    const editing = apiKeys.find(k => k.id === editingKeyId);
+    // 输入框只到分钟，没改过就不提交，免得已过期的 Key 连名称都改不了
+    const unchanged = editing && (editing.expires_at === null
+        ? expiresAt === null
+        : Math.floor(editing.expires_at / 60) * 60 === expiresAt);
+    if (!unchanged) {
+        if (expiresAt !== null && expiresAt * 1000 <= Date.now()) {
+            showToast('过期时间必须晚于现在', 'warning');
+            return;
+        }
+        body.expires_at = expiresAt;
+    }
+
+    const saveBtn = document.getElementById('saveApiKeyBtn');
+    saveBtn.disabled = true;  // 防止连点建出多个 Key
+    try {
+        const response = await apiRequest(editing ? `/api/api-keys/${editing.id}` : '/api/api-keys', {
+            method: editing ? 'PUT' : 'POST',
+            body: JSON.stringify(body)
+        });
+        bootstrap.Modal.getInstance(document.getElementById('apiKeyModal')).hide();
+        if (editing) {
+            showToast('API Key 已更新', 'success');
+        } else {
+            document.getElementById('newKeyValue').value = response.api_key;
+            bootstrap.Modal.getOrCreateInstance(document.getElementById('newKeyModal')).show();
+        }
+        loadApiKeys();
+    } catch (error) {
+        console.error('保存 API Key 失败:', error);
+    } finally {
+        saveBtn.disabled = false;
+    }
+}
+
+async function copyNewKey() {
+    const input = document.getElementById('newKeyValue');
+    try {
+        // 用 IP 走 http 访问时没有 navigator.clipboard
+        if (navigator.clipboard) {
+            await navigator.clipboard.writeText(input.value);
+        } else {
+            input.select();
+            if (!document.execCommand('copy')) {
+                throw new Error('浏览器拒绝复制');
+            }
+        }
+        showToast('已复制', 'success');
+    } catch (error) {
+        input.select();
+        showToast('复制失败，请手动复制', 'warning');
+    }
+}
+
+async function toggleApiKey(keyId) {
+    const key = apiKeys.find(k => k.id === keyId);
+    try {
+        await apiRequest(`/api/api-keys/${keyId}`, {
+            method: 'PUT',
+            body: JSON.stringify({ enabled: !key.enabled })
+        });
+        showToast(key.enabled ? 'API Key 已停用' : 'API Key 已启用', 'success');
+        loadApiKeys();
+    } catch (error) {
+        console.error('修改 API Key 失败:', error);
+    }
+}
+
+async function deleteApiKey(keyId) {
+    const key = apiKeys.find(k => k.id === keyId);
+    if (!confirm(`确定要删除「${key.name}」吗？使用它的程序会立即失去访问权限。`)) {
+        return;
+    }
+    try {
+        await apiRequest(`/api/api-keys/${keyId}`, { method: 'DELETE' });
+        showToast('API Key 已删除', 'success');
+        loadApiKeys();
+    } catch (error) {
+        console.error('删除 API Key 失败:', error);
+    }
+}
+</script>
+{% endblock %}

@@ -5,6 +5,7 @@ __pycache__
 *.json
 config/global_config.json
 config/flask_secret.key
+config/api_keys.json*
 devnote.md
 venv
 *.zip
